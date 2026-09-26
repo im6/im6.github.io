@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mona follows the cursor</title>
+  <style>
+    body { margin: 0; background: #e9edec; }
+    #hero { width: 100%; height: min(34vw, 520px); overflow: hidden; border: 1px solid #21182d; box-sizing: border-box; }
+    canvas { display: block; }
+    #error { position: absolute; top: 1rem; left: 1rem; color: #900; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="hero"></div>
+  <div id="error" role="alert"></div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const hero = document.querySelector('#hero');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xe9edec);
+    const camera = new THREE.OrthographicCamera(-2, 2, 2, -2, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    hero.append(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x777383, 2.6));
+    const light = new THREE.DirectionalLight(0xffffff, 2);
+    light.position.set(-2, 4, 6);
+    scene.add(light);
+
+    let headBounds;
+    function resize() {
+      const width = hero.clientWidth, height = hero.clientHeight;
+      const headHeight = headBounds ? headBounds.max.y - headBounds.min.y : 2.2;
+      // Crop the lower 10% of the head and leave space above its ears.
+      camera.bottom = headBounds ? headBounds.min.y + headHeight * 0.1 : -1;
+      camera.top = camera.bottom + headHeight * 1.1;
+      const halfWidth = (camera.top - camera.bottom) * width / height / 2;
+      camera.left = -0.6 - halfWidth;
+      camera.right = -0.6 + halfWidth;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    }
+    new ResizeObserver(resize).observe(hero);
+    resize();
+
+    const materialColors = {
+      Head: 0x21182d, Face: 0xffafc6, Eye: 0xf3ebff,
+      Eyelash: 0x221a34, Pupil: 0x25204d,
+      Pupil_Highlight: 0xffffff, Nose: 0x21182d,
+      Mouth: 0x21182d
+    };
+
+    function colorize(root) {
+      root.traverse(object => {
+        if (!object.isMesh) return;
+        object.material = new THREE.MeshStandardMaterial({
+          color: materialColors[object.name] ?? 0x21182d,
+          roughness: 0.7,
+          side: THREE.DoubleSide
+        });
+      });
+    }
+
+    function mirrorHalf(parent, name) {
+      const part = parent.getObjectByName(name);
+      if (!part) return;
+      const mirror = part.clone();
+      mirror.scale.x *= -1;
+      part.parent.add(mirror);
+    }
+
+    const target = new THREE.Vector2();
+    const looks = Array.from({ length: 7 }, () => new THREE.Vector2());
+    const trailColors = [0xbba00a, 0x58f2b7, 0x6035ff,
+      0xc05200, 0xf73678, 0xae85ff];
+
+    try {
+      // Put mona2.0257de77.glb beside this HTML file.
+      const gltf = await new GLTFLoader().loadAsync('./mona2.0257de77.glb');
+      const mona = gltf.scene;
+      mona.getObjectByName('MonaTorso')?.removeFromParent();
+      colorize(mona);
+      mirrorHalf(mona, 'Head');
+
+      const head = mona.getObjectByName('MonaHead');
+      for (const name of ['Eye', 'Eyelash', 'Pupil', 'Pupil_Highlight']) {
+        const eye = head.getObjectByName(name);
+        if (!eye) continue;
+        const otherEye = eye.clone();
+        otherEye.position.x *= -1;
+        otherEye.scale.x *= -1;
+        head.add(otherEye);
+      }
+
+      const tails = trailColors.map((color, index) => {
+        const copy = head.clone(true);
+        const material = new THREE.MeshBasicMaterial({
+          color,
+          side: THREE.DoubleSide,
+          depthTest: false,
+          depthWrite: false
+        });
+        copy.traverse(object => {
+          if (!object.isMesh) return;
+          object.material = material;
+          // Paint distant silhouettes first, then the real Mona (order 0).
+          object.renderOrder = -(index + 1);
+        });
+        // Keep the pivot at the same location as the real head.
+        const group = new THREE.Group();
+        group.position.set(1.1 - (index + 1) * 0.48,
+          -0.10 - (index + 1) * 0.26, -(index + 1) * 0.2);
+        copy.position.copy(head.position);
+        group.add(copy);
+        scene.add(group);
+        return { group, copy };
+      });
+
+      mona.position.set(1.1, -0.1, 0);
+      scene.add(mona);
+      headBounds = new THREE.Box3().setFromObject(head);
+      const headCenter = headBounds.getCenter(new THREE.Vector3());
+      resize();
+
+      window.addEventListener('pointermove', event => {
+        const box = hero.getBoundingClientRect();
+        const center = headCenter.clone().project(camera);
+        target.set(
+          THREE.MathUtils.clamp((event.clientX - box.left) / box.width * 2 - 1 - center.x, -1, 1),
+          THREE.MathUtils.clamp(1 - (event.clientY - box.top) / box.height * 2 - center.y, -1, 1)
+        );
+      });
+
+      let previousTime = performance.now();
+      function animate(time) {
+        const dt = Math.min((time - previousTime) / 1000, 0.05);
+        previousTime = time;
+        looks.forEach((look, index) => {
+          const follow = index ? looks[index - 1] : target;
+          look.lerp(follow, 1 - Math.exp(-dt * (index ? 5 : 8)));
+        });
+        // Carry the cursor movement down the same delayed chain as the gaze.
+        mona.position.x = 1.1 + looks[0].x * 0.55;
+        mona.position.y = -0.1 + looks[0].y * 0.22;
+        head.rotation.y = looks[0].x * 0.6;
+        head.rotation.x = -looks[0].y * 0.22;
+        head.rotation.z = -looks[0].x * 0.1;
+        tails.forEach(({ group, copy }, index) => {
+          const look = looks[index + 1];
+          group.position.x = 1.1 - (index + 1) * 0.48 + look.x * 0.55;
+          group.position.y = -0.1 - (index + 1) * 0.26 + look.y * 0.22;
+          copy.rotation.y = look.x * 0.6;
+          copy.rotation.x = -look.y * 0.22;
+          copy.rotation.z = -look.x * 0.1;
+        });
+        renderer.render(scene, camera);
+        requestAnimationFrame(animate);
+      }
+      requestAnimationFrame(animate);
+    } catch (error) {
+      document.querySelector('#error').textContent =
+        `Could not load Mona: ${error.message}`;
+    }
+  </script>
+</body>
+</html>
